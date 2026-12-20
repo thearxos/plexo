@@ -9,6 +9,8 @@ import {
   type BrowserWindow,
   type IpcMainInvokeEvent
 } from 'electron'
+import { reportFailure, reportingAvailability, setReporting } from '../reporting'
+import { FALLBACK_LANGUAGE, isLocaleCode } from '../../shared/i18n'
 import { IpcChannels } from '../../shared/ipc-channels'
 import type { IpcContract } from '../../shared/ipc-contract'
 import {
@@ -39,11 +41,20 @@ import { NetworkMonitor } from '../network/interfaces'
 import {
   canSealPasswords,
   carryOverNetworkPreferences,
+  loadLanguage,
   loadSettings,
   networkPreferencesForWindow,
   saveSettings
 } from '../settings'
-import { showUpdateMenu, updateState } from '../updater'
+import { autostart } from '../autostart'
+import { changeMainLanguage } from '../i18n'
+import {
+  checkForUpdates,
+  downloadUpdate,
+  restartToUpdate,
+  setAutoUpdate,
+  updateState
+} from '../updater'
 
 async function openNetworkSettings(): Promise<void> {
   if (process.platform === 'win32') {
@@ -70,10 +81,14 @@ function handle<K extends keyof IpcContract>(
     ...args: IpcContract[K]['args']
   ) => IpcContract[K]['result'] | Promise<IpcContract[K]['result']>
 ): void {
-  ipcMain.handle(
-    IpcChannels[channel],
-    listener as (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown
-  )
+  ipcMain.handle(IpcChannels[channel], async (event, ...args: IpcContract[K]['args']) => {
+    try {
+      return await listener(event, ...args)
+    } catch (error) {
+      reportFailure(channel, error)
+      throw error
+    }
+  })
 }
 
 const DESTINATION_CHECK_MS = 300
@@ -87,13 +102,17 @@ async function freeSpace(dir: string): Promise<number | null> {
   }
 }
 
-export function registerIpcHandlers(getWindow: () => BrowserWindow | null): DownloadManager {
+export function registerIpcHandlers(
+  getWindow: () => BrowserWindow | null,
+  onLanguageChanged?: () => void
+): DownloadManager {
   // The main process keeps the network list, for downloads and the window alike.
   const networks = new NetworkMonitor(async (list) => {
     // First, so no connection opens without a proxy saved under the network's old id.
     try {
       if (await carryOverNetworkPreferences(list)) await manager.applySettings(await loadSettings())
     } catch (error) {
+      reportFailure('preferences', error)
       console.error('[plexo] carrying network settings over failed', error)
     }
     manager.networksChanged()
@@ -111,7 +130,10 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
       window.webContents.send(IpcChannels.telegramAuthChanged, state)
     }
   }
-  void telegram.restore().catch((error) => console.error('[plexo] telegram restore', error))
+  void telegram.restore().catch((error) => {
+    reportFailure('telegram', error)
+    console.error('[plexo] telegram restore', error)
+  })
   const manager = new DownloadManager(getWindow, networks, telegram)
   // Waking from sleep, the networks may have changed without a poll in between to see it.
   powerMonitor.on('resume', () => {
@@ -131,15 +153,34 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
   const currentThemeSource = (): ThemeSource =>
     nativeTheme.themeSource === 'dark' ? 'dark' : 'light'
 
+  let privacyRevision = 0
   handle('updateSettings', async (_event, patch) => {
-    // The one setting main also applies — before saving, so a failed write still switches the
-    // window to the theme the toggle now shows.
+    // Theme is an immediate toggle: even a failed write keeps the window consistent with it.
     if (patch?.themeSource === 'light' || patch?.themeSource === 'dark') {
       nativeTheme.themeSource = patch.themeSource
     }
-    await saveSettings(patch)
+    const choice = patch?.v1ErrorReporting
+    const revision = typeof choice === 'boolean' ? ++privacyRevision : undefined
+    if (choice === false) void setReporting(false)
+    await saveSettings(patch, (next, previous) =>
+      autostart.prepare(
+        {
+          ...(patch?.openAtLogin !== undefined && { openAtLogin: next.openAtLogin }),
+          ...(patch?.startMinimized !== undefined && { startMinimized: next.startMinimized })
+        },
+        previous
+      )
+    )
+    // Language is a dialog draft: failed saves must leave main and renderer unchanged.
+    if (isLocaleCode(patch?.language)) {
+      await changeMainLanguage(patch.language)
+      onLanguageChanged?.()
+    }
+    if (revision === privacyRevision && choice === true) await setReporting(true)
+    if (revision !== undefined && Object.keys(patch).length === 1) return
     // Read back rather than taken from the patch: what was saved is what passed the checks.
-    await manager.applySettings(await loadSettings())
+    const applied = await loadSettings()
+    await manager.applySettings(applied)
   })
 
   // Answered via sendSync from the preload, which blocks the page until returnValue is set — so a
@@ -161,6 +202,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
           new Promise<boolean>((resolve) => setTimeout(resolve, DESTINATION_CHECK_MS, false))
         ]))
       event.returnValue = {
+        v1ErrorReporting: settings.v1ErrorReporting,
+        reportingAvailability: reportingAvailability(),
         downloadSchedule: settings.downloadSchedule,
         homeDir: getHomeDir(),
         downloadsDir: getDefaultDownloadsDir(),
@@ -172,14 +215,18 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
         slowMode: settings.slowMode ?? false,
         slowModeSpeed: settings.slowModeSpeed ?? DEFAULT_SLOW_MODE_SPEED,
         speedUnit: settings.speedUnit ?? 'bytes',
+        language: await loadLanguage(),
         destinationDir: destinationExists ? effectiveDir : undefined,
         defaultDestinationDir: settings.defaultDestinationDir,
-        ...(!canSealPasswords() && { noKeychain: true })
+        categorizeDownloads: settings.categorizeDownloads,
+        ...(!canSealPasswords() && { noKeychain: true }),
+        ...autostart.state(settings)
       } satisfies InitialState
     } catch (error) {
       console.error('[plexo] failed to read initial state', error)
       // No getPath() here — it may be what threw. An empty destination just keeps Start disabled.
       event.returnValue = {
+        reportingAvailability: 'unconfigured',
         homeDir: '',
         downloadsDir: '',
         themeSource: currentThemeSource(),
@@ -187,7 +234,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
         downloadsAtOnce: DOWNLOADS_AT_ONCE.default,
         slowMode: false,
         slowModeSpeed: DEFAULT_SLOW_MODE_SPEED,
-        speedUnit: 'bytes'
+        speedUnit: 'bytes',
+        language: FALLBACK_LANGUAGE
       } satisfies InitialState
     }
   })
@@ -290,7 +338,11 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
 
   handle('startNext', async (_event, id) => manager.startNext(id))
 
-  handle('relinkDownload', async (_event, id, url) => manager.relink(id, url))
+  handle('moveInQueue', async (_event, id, by) => manager.moveInQueue(id, by))
+
+  handle('relinkDownload', async (_event, id, url, options) =>
+    manager.relink(id, url, options?.force === true ? { force: true } : undefined)
+  )
 
   handle('setDownloadNetwork', async (_event, id, networkId, enabled) => {
     await manager.setNetworkEnabled(id, networkId, enabled)
@@ -320,7 +372,10 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
   })
 
   handle('updateState', () => updateState())
-  handle('showUpdateMenu', () => showUpdateMenu())
+  handle('downloadUpdate', () => downloadUpdate())
+  handle('restartToUpdate', () => restartToUpdate())
+  handle('checkForUpdates', () => checkForUpdates())
+  handle('setAutoUpdate', (_event, on) => setAutoUpdate(on === true))
 
   handle('telegramState', () => telegram.authState())
   handle('telegramStartLogin', async (_event, credentials) => {

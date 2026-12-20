@@ -1,3 +1,4 @@
+import { hookupIpc } from '@sentry/electron/preload-namespaced'
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import { IpcChannels } from '../shared/ipc-channels'
 import type { IpcContract } from '../shared/ipc-contract'
@@ -23,10 +24,14 @@ function invoke<K extends keyof IpcContract>(
   return ipcRenderer.invoke(IpcChannels[channel], ...args)
 }
 
+// Only configured builds need the SDK's sandbox-compatible forwarding bridge.
+const initialState = ipcRenderer.sendSync(IpcChannels.getInitialState) as InitialState
+if (initialState.reportingAvailability === 'configured') hookupIpc()
+
 const plexoApi = {
   platform: process.platform,
   // Sync on purpose — see InitialState. One small read, once, before the renderer's first paint.
-  initialState: ipcRenderer.sendSync(IpcChannels.getInitialState) as InitialState,
+  initialState,
 
   listInterfaces: () => invoke('listInterfaces'),
   deviceBindingSupported: () => invoke('deviceBindingSupported'),
@@ -57,14 +62,19 @@ const plexoApi = {
   pauseDownload: (downloadId: string) => invoke('pauseDownload', downloadId),
   resumeDownload: (downloadId: string) => invoke('resumeDownload', downloadId),
   startNext: (downloadId: string) => invoke('startNext', downloadId),
-  relinkDownload: (downloadId: string, url: string) => invoke('relinkDownload', downloadId, url),
+  moveInQueue: (downloadId: string, by: -1 | 1) => invoke('moveInQueue', downloadId, by),
+  relinkDownload: (downloadId: string, url: string, options?: { force?: boolean }) =>
+    invoke('relinkDownload', downloadId, url, options),
   setDownloadNetwork: (downloadId: string, networkId: string, enabled: boolean) =>
     invoke('setDownloadNetwork', downloadId, networkId, enabled),
   cancelDownload: (downloadId: string) => invoke('cancelDownload', downloadId),
   removeDownload: (downloadId: string, options?: { trashFile?: boolean }) =>
     invoke('removeDownload', downloadId, options),
   updateState: () => invoke('updateState'),
-  showUpdateMenu: () => invoke('showUpdateMenu'),
+  downloadUpdate: () => invoke('downloadUpdate'),
+  restartToUpdate: () => invoke('restartToUpdate'),
+  checkForUpdates: () => invoke('checkForUpdates'),
+  setAutoUpdate: (on: boolean) => invoke('setAutoUpdate', on),
   pendingLinks: () => invoke('pendingLinks'),
   resumeFromLink: (linkId: string, downloadId: string) =>
     invoke('resumeFromLink', linkId, downloadId),

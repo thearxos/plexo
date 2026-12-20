@@ -1,4 +1,6 @@
 import {
+  ChevronDown,
+  ChevronUp,
   ChevronsUp,
   Copy,
   Download,
@@ -8,6 +10,7 @@ import {
   Pause,
   Play,
   Radio,
+  RefreshCw,
   RotateCw,
   Trash2,
   Wrench,
@@ -63,6 +66,20 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
     failure: SOMETHING_WRONG,
     icon: ChevronsUp
   },
+  earlier: {
+    label: 'Move up',
+    toolbar: 'Move up',
+    single: true,
+    failure: SOMETHING_WRONG,
+    icon: ChevronUp
+  },
+  later: {
+    label: 'Move down',
+    toolbar: 'Move down',
+    single: true,
+    failure: SOMETHING_WRONG,
+    icon: ChevronDown
+  },
   retry: {
     label: 'Retry',
     many: (n) => `Retry ${n} downloads`,
@@ -77,6 +94,13 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
     single: true,
     failure: SOMETHING_WRONG,
     icon: Wrench
+  },
+  refreshLink: {
+    label: 'Refresh link (forced)',
+    toolbar: 'Refresh link (forced)',
+    single: true,
+    failure: SOMETHING_WRONG,
+    icon: RefreshCw
   },
   again: {
     label: 'Download again',

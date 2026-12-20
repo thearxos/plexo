@@ -569,6 +569,8 @@ export interface DownloadSchedule {
 /** What app-settings.json holds, and what the renderer sends to change it (merged over the saved
  * values, `undefined` clearing one). A missing field was never set. */
 export interface AppSettings {
+  /** Absent until Continue in the v1 welcome dialog. The choice also marks onboarding complete. */
+  v1ErrorReporting?: boolean
   downloadSchedule?: DownloadSchedule
   themeSource?: ThemeSource
   /** Only ever saved as false: updates download on their own unless turned off. */
@@ -578,6 +580,8 @@ export interface AppSettings {
   /** Pinned default destination folder. When set, new downloads start here rather than
    * remembering one-off folder changes. */
   defaultDestinationDir?: string
+  /** Place direct downloads in folders by file type (default: off; opt-in). */
+  categorizeDownloads?: boolean
   /** User customizations (name/color) per network interface id. */
   networkPreferences?: NetworkPreferences
   /** How many downloads run at once; the rest wait in the queue. */
@@ -589,7 +593,13 @@ export interface AppSettings {
   slowModeSpeed?: number
   /** How speeds are shown everywhere; sizes stay in bytes either way. */
   speedUnit?: SpeedUnit
+  /** Active UI language code (BCP-47, matching `src/locales/<code>.json`). */
+  language?: string
   browserExtensionUsed?: boolean
+  /** Whether Plexo launches automatically on system startup. */
+  openAtLogin?: boolean
+  /** Whether Plexo starts minimized to the system tray. */
+  startMinimized?: boolean
 }
 
 /** bytes: MB/s. bits: Mbps, as internet plans and speed tests count them. */
@@ -604,6 +614,8 @@ export const DEFAULT_SLOW_MODE_SPEED = 2 * 1024 ** 2
 /** Everything the renderer needs for its first paint, read synchronously by the preload so no
  * saved value flashes in over a default a moment after launch. */
 export interface InitialState {
+  v1ErrorReporting?: boolean
+  reportingAvailability: 'configured' | 'unconfigured' | 'do-not-track'
   downloadSchedule?: DownloadSchedule
   homeDir: string
   downloadsDir: string
@@ -614,12 +626,16 @@ export interface InitialState {
   slowMode: boolean
   slowModeSpeed: number
   speedUnit: SpeedUnit
+  language: string
   /** The last folder picked, if it still exists — otherwise the renderer uses downloadsDir. */
   destinationDir?: string
   defaultDestinationDir?: string
+  categorizeDownloads?: boolean
   /** This computer has no keychain to seal a proxy's password with: one typed is kept only until
    * Plexo quits (see main/settings.ts). */
   noKeychain?: boolean
+  openAtLogin?: boolean
+  startMinimized?: boolean
 }
 
 interface StartDownloadRequestBase {

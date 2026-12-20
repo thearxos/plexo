@@ -1,4 +1,4 @@
-import { readFile, rename, writeFile } from 'node:fs/promises'
+import { open, readFile, rename, rm } from 'node:fs/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const writeChains = new Map<string, Promise<unknown>>()
@@ -36,18 +36,56 @@ export async function renameWithRetry(from: string, to: string): Promise<void> {
   }
 }
 
+/** Writes `text` to `path` and flushes it before returning, for a file about to be renamed over
+ * a good one. Without the flush, a crash or power cut soon after the rename can leave that name
+ * on bytes that never reached the disk (zeros, on NTFS), which reads back as corrupt. Flushed
+ * first, the name holds either the old contents or the new ones. Which of the two is not
+ * promised: the rename itself may not have reached the disk yet. */
+export async function writeDurably(path: string, text: string): Promise<void> {
+  const handle = await open(path, 'w')
+  try {
+    await handle.writeFile(text, 'utf-8')
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
 /** Read-modify-write, queued per file so two quick saves can't drop each other's change, and
  * written via a temp file + rename so a crash mid-write can't leave a half-written file (which
  * would read back as corrupt and wipe every saved value). The temp name is per process, so a
  * second running instance can't truncate it mid-rename. */
-export function updateJson(path: string, update: (current: unknown) => unknown): Promise<void> {
+export function updateJson<T>(
+  path: string,
+  update: (current: unknown) => T,
+  prepare?: (next: T, current: unknown) => Promise<() => Promise<void>>
+): Promise<void> {
   const next = (writeChains.get(path) ?? Promise.resolve())
     .catch(() => {})
     .then(async () => {
-      const value = update(await readJsonNow(path))
+      const current = await readJsonNow(path)
+      const value = update(current)
       const temporaryPath = `${path}.${process.pid}.tmp`
-      await writeFile(temporaryPath, JSON.stringify(value, null, 2), 'utf-8')
-      await renameWithRetry(temporaryPath, path)
+      // Stage first: disk failures must not change OS startup registration. The optional
+      // hook runs inside this file's queue, and undoes its side effect if the commit fails.
+      await writeDurably(temporaryPath, JSON.stringify(value, null, 2))
+      let rollback: (() => Promise<void>) | undefined
+      try {
+        rollback = await prepare?.(value, current)
+        await renameWithRetry(temporaryPath, path)
+      } catch (error) {
+        try {
+          await rollback?.()
+        } catch (undoError) {
+          throw new AggregateError(
+            [error, undoError],
+            'Could not save settings or restore startup registration. Check your system startup settings.'
+          )
+        }
+        throw error
+      } finally {
+        await rm(temporaryPath, { force: true }).catch(() => {})
+      }
     })
   writeChains.set(path, next)
   return next

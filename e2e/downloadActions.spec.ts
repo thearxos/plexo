@@ -41,16 +41,20 @@ test.describe('what each state offers', () => {
   test('downloading', () => {
     expect(ids([download({ status: 'downloading' })])).toEqual([
       'pause',
+      'refreshLink',
       'reveal',
       'copy',
       'cancel'
     ])
   })
 
-  test('queued: it can also go first in line', () => {
+  test('queued: it can also go first in line, or move up or down it', () => {
     expect(ids([download({ status: 'queued' })])).toEqual([
       'pause',
       'next',
+      'earlier',
+      'later',
+      'refreshLink',
       'reveal',
       'copy',
       'cancel'
@@ -68,16 +72,48 @@ test.describe('what each state offers', () => {
     for (const item of others) expect(ids([item])).not.toContain('next')
   })
 
-  test('paused', () => {
-    expect(ids([download({ status: 'paused' })])).toEqual(['resume', 'reveal', 'copy', 'cancel'])
+  test('only a queued download can move in the queue, and one at a time', () => {
+    const others = [
+      download({ status: 'downloading' }),
+      download({ status: 'paused' }),
+      download({ status: 'error', error: 'reset' }),
+      download({ status: 'completed' }),
+      finished()
+    ]
+    for (const item of others) {
+      expect(ids([item])).not.toContain('earlier')
+      expect(ids([item])).not.toContain('later')
+    }
+    const two = [download({ status: 'queued' }), download({ status: 'queued' })]
+    expect(ids(two)).not.toContain('earlier')
+    expect(ids(two)).not.toContain('later')
   })
 
-  test('failed with saved data can be retried', () => {
+  test('paused', () => {
+    expect(ids([download({ status: 'paused' })])).toEqual([
+      'resume',
+      'refreshLink',
+      'reveal',
+      'copy',
+      'cancel'
+    ])
+  })
+
+  test('failed with saved data can be retried or forcefully refreshed', () => {
     expect(ids([download({ status: 'error', error: 'reset' })])).toEqual([
       'retry',
+      'refreshLink',
       'copy',
       'remove'
     ])
+    expect(
+      ids([
+        download({
+          status: 'error',
+          error: 'Unexpected status 400 for range request'
+        })
+      ])
+    ).toEqual(['retry', 'refreshLink', 'copy', 'remove'])
   })
 
   test('failed with a refused link can be fixed', () => {
@@ -86,7 +122,7 @@ test.describe('what each state offers', () => {
       error: 'Server answered with status 403 for range request'
     })
     expect(failureAction(item as DownloadState)).toBe('fix')
-    expect(ids([item])).toEqual(['fix', 'copy', 'remove'])
+    expect(ids([item])).toEqual(['fix', 'refreshLink', 'copy', 'remove'])
   })
 
   test('failed with a range no longer satisfiable can be fixed', () => {
@@ -95,10 +131,10 @@ test.describe('what each state offers', () => {
       error: 'Server answered with status 416 for range request'
     })
     expect(failureAction(item as DownloadState)).toBe('fix')
-    expect(ids([item])).toEqual(['fix', 'copy', 'remove'])
+    expect(ids([item])).toEqual(['fix', 'refreshLink', 'copy', 'remove'])
   })
 
-  test('failed with nothing to resume starts over', () => {
+  test('failed with nothing to resume starts over and cannot refresh link', () => {
     expect(ids([download({ status: 'error', error: 'reset', resumable: false })])).toEqual([
       'again',
       'copy',
@@ -217,20 +253,20 @@ test.describe('the selection toolbar', () => {
   test('two buttons for every state, the rest behind More', () => {
     expect(shown([download({ status: 'downloading' })])).toEqual({
       buttons: ['pause', 'cancel'],
-      more: ['reveal', 'copy']
+      more: ['refreshLink', 'reveal', 'copy']
     })
-    // Start next goes under More: Pause and Cancel stay the buttons.
+    // Start next, Move up and Move down go under More: Pause and Cancel stay the buttons.
     expect(shown([download({ status: 'queued' })])).toEqual({
       buttons: ['pause', 'cancel'],
-      more: ['next', 'reveal', 'copy']
+      more: ['next', 'earlier', 'later', 'refreshLink', 'reveal', 'copy']
     })
     expect(shown([download({ status: 'paused' })])).toEqual({
       buttons: ['resume', 'cancel'],
-      more: ['reveal', 'copy']
+      more: ['refreshLink', 'reveal', 'copy']
     })
     expect(shown([download({ status: 'error', error: 'reset' })])).toEqual({
       buttons: ['retry', 'remove'],
-      more: ['copy']
+      more: ['refreshLink', 'copy']
     })
     expect(
       shown([download({ status: 'error', error: 'reset', resumable: false })]).buttons

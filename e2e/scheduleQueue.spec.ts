@@ -121,18 +121,19 @@ test('the cutoff stops torrent peers and uploads; reopening finishes the same fi
   }
 })
 
-/** Three downloads waiting for the schedule, one at a time, with the last moved up by Start next;
- * each origin stops just past its start, so the one started first is the one that gets there. */
-async function startNextWhileClosed(
+/** Three downloads waiting for the schedule, one at a time, reordered by `reorder`; each origin
+ * stops just past its start, so the one started first is the one that gets there. */
+async function queueWhileClosed(
   plexo: PlexoApp,
-  serve: (options: { size: number }) => Promise<Origin>
+  serve: (options: { size: number }) => Promise<Origin>,
+  reorder: (ids: string[]) => Promise<void>
 ): Promise<{ origins: Origin[]; ids: string[]; firstToStart: () => Promise<number> }> {
   await plexo.api.updateSettings({ downloadsAtOnce: 1 })
   const origins = await Promise.all([0, 1, 2].map(() => serve({ size: 16 * BLOCK })))
   const ids: string[] = []
   for (const origin of origins) ids.push(await plexo.start(origin.url(), origin.sha256))
   for (const id of ids) expect((await plexo.byId(id))?.status).toBe('queued')
-  await plexo.api.startNext(ids[2])
+  await reorder(ids)
   const firstToStart = (): Promise<number> =>
     Promise.race(origins.map((origin, index) => origin.hold(4 * BLOCK).then(() => index)))
   return { origins, ids, firstToStart }
@@ -144,7 +145,9 @@ test('Start next while the schedule is closed starts that download first when it
 }) => {
   await clock(plexo, at(1, 8))
   await plexo.api.updateSettings({ downloadSchedule: schedule })
-  const { origins, ids, firstToStart } = await startNextWhileClosed(plexo, serve)
+  const { origins, ids, firstToStart } = await queueWhileClosed(plexo, serve, (ids) =>
+    plexo.api.startNext(ids[2])
+  )
   const started = firstToStart()
   await clock(plexo, at(2, 0))
   expect(await started).toBe(2)
@@ -159,7 +162,9 @@ test('the order Start next gives a scheduled queue survives a crash and restart'
 }) => {
   await clock(plexo, at(1, 8))
   await plexo.api.updateSettings({ downloadSchedule: { ...schedule, endDate: '2000-01-02' } })
-  const { origins, ids, firstToStart } = await startNextWhileClosed(plexo, serve)
+  const { origins, ids, firstToStart } = await queueWhileClosed(plexo, serve, (ids) =>
+    plexo.api.startNext(ids[2])
+  )
   // Killed, not quit: the new order is saved when it's given, not only when Plexo quits.
   await plexo.kill()
   await plexo.launch()
@@ -167,6 +172,27 @@ test('the order Start next gives a scheduled queue survives a crash and restart'
   const started = firstToStart()
   await plexo.api.updateSettings({ downloadSchedule: { ...schedule, enabled: false } })
   expect(await started).toBe(2)
+  for (const origin of origins) origin.release()
+  for (const id of ids)
+    await expect.poll(async () => (await plexo.byId(id))?.status).toBe('completed')
+})
+
+test('the order Move down gives a scheduled queue survives a crash and restart', async ({
+  plexo,
+  serve
+}) => {
+  await clock(plexo, at(1, 8))
+  await plexo.api.updateSettings({ downloadSchedule: { ...schedule, endDate: '2000-01-02' } })
+  // The first moves down a place, so the second starts first.
+  const { origins, ids, firstToStart } = await queueWhileClosed(plexo, serve, (ids) =>
+    plexo.api.moveInQueue(ids[0], 1)
+  )
+  await plexo.kill()
+  await plexo.launch()
+  for (const id of ids) expect((await plexo.byId(id))?.status).toBe('queued')
+  const started = firstToStart()
+  await plexo.api.updateSettings({ downloadSchedule: { ...schedule, enabled: false } })
+  expect(await started).toBe(1)
   for (const origin of origins) origin.release()
   for (const id of ids)
     await expect.poll(async () => (await plexo.byId(id))?.status).toBe('completed')
@@ -195,7 +221,7 @@ test('schedule dialog saves, cancels edits, validates times, and restores settin
   const indicator = page.getByRole('button', { name: 'Download schedule enabled', exact: true })
   await expect(indicator).toBeHidden()
   await openSchedule(plexo)
-  const dialog = page.getByRole('dialog', { name: 'Speed & data limits' })
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
   await expect(dialog.getByRole('group', { name: 'Start at', exact: true })).toBeHidden()
   await dialog.getByRole('switch', { name: 'Enable download schedule' }).check()
   await chooseTime(plexo, 'Start at', '00:00')
@@ -245,7 +271,7 @@ test('schedule dialog saves, cancels edits, validates times, and restores settin
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
   await plexo.relaunch()
   await openSchedule(plexo)
-  const restored = plexo.page.getByRole('dialog', { name: 'Speed & data limits' })
+  const restored = plexo.page.getByRole('dialog', { name: 'Settings' })
   await expect(restored.getByRole('switch', { name: 'Enable download schedule' })).toBeChecked()
   await expect(restored.getByRole('spinbutton', { name: 'Stop at hour', exact: true })).toHaveValue(
     '07'
@@ -276,7 +302,7 @@ test('an overnight schedule remains usable at the minimum window size', async ({
   }, null)
   await plexo.page.emulateMedia({ colorScheme: 'dark' })
   await openSchedule(plexo)
-  const dialog = plexo.page.getByRole('dialog', { name: 'Speed & data limits' })
+  const dialog = plexo.page.getByRole('dialog', { name: 'Settings' })
   await dialog.getByRole('switch', { name: 'Enable download schedule' }).check()
   await chooseTime(plexo, 'Start at', '22:00')
   const minute = dialog.getByRole('spinbutton', { name: 'Start at minute', exact: true })
@@ -405,7 +431,7 @@ test('a malformed saved schedule blocks transfers and can be disabled from setti
   expect((await plexo.byId(id))?.status).toBe('queued')
   expect((await plexo.byId(id))?.bytesDownloaded).toBe(0)
   await openSchedule(plexo)
-  const dialog = plexo.page.getByRole('dialog', { name: 'Speed & data limits' })
+  const dialog = plexo.page.getByRole('dialog', { name: 'Settings' })
   await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
   await dialog.getByRole('switch', { name: 'Enable download schedule' }).uncheck()
   await dialog.getByRole('button', { name: 'Save', exact: true }).click()

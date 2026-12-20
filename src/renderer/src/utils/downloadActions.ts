@@ -9,8 +9,11 @@ export type ActionId =
   | 'pause'
   | 'resume'
   | 'next'
+  | 'earlier'
+  | 'later'
   | 'retry'
   | 'fix'
+  | 'refreshLink'
   | 'again'
   | 'open'
   | 'reveal'
@@ -58,8 +61,16 @@ const appliesTo: Record<ActionId, (item: DownloadItem) => boolean> = {
   resume: (item) => !isFinished(item) && item.status === 'paused',
   // Waiting its turn, it can go first in line.
   next: (item) => !isFinished(item) && item.status === 'queued',
+  earlier: (item) => !isFinished(item) && item.status === 'queued',
+  later: (item) => !isFinished(item) && item.status === 'queued',
   retry: (item) => isFailed(item) && failureAction(item) === 'retry',
   fix: (item) => isFailed(item) && failureAction(item) === 'fix',
+  refreshLink: (item) =>
+    !isFinished(item) &&
+    item.kind === 'http' &&
+    item.resumable !== false &&
+    (['downloading', 'queued', 'paused'].includes(item.status) ||
+      (item.status === 'error' && item.bytesDownloaded > 0)),
   again: (item) => isFailed(item) && failureAction(item) === 'again',
   open: (item) => isDone(item) && !isMissing(item),
   reveal: (item) => (isDone(item) && !isMissing(item)) || isCancellable(item),
@@ -71,12 +82,34 @@ const appliesTo: Record<ActionId, (item: DownloadItem) => boolean> = {
 }
 
 /** These make sense for one download at a time: with several selected, they aren't offered. */
-const SINGLE_ONLY: ReadonlySet<ActionId> = new Set(['fix', 'again', 'open', 'reveal', 'trackers'])
+const SINGLE_ONLY: ReadonlySet<ActionId> = new Set([
+  'earlier',
+  'later',
+  'fix',
+  'refreshLink',
+  'again',
+  'open',
+  'reveal',
+  'trackers'
+])
 
 /** The order they're shown in, in groups: what to do with it, its link, getting rid of it.
  * Menus put a separator between groups. */
 export const ACTION_GROUPS: readonly (readonly ActionId[])[] = [
-  ['pause', 'resume', 'next', 'retry', 'fix', 'again', 'open', 'reveal', 'trackers'],
+  [
+    'pause',
+    'resume',
+    'next',
+    'earlier',
+    'later',
+    'retry',
+    'fix',
+    'refreshLink',
+    'again',
+    'open',
+    'reveal',
+    'trackers'
+  ],
   ['copy'],
   ['cancel', 'remove', 'trash']
 ]
@@ -113,10 +146,13 @@ export const TOOLBAR_PRIORITY: readonly ActionId[] = [
   'open',
   'cancel',
   'next',
+  'earlier',
+  'later',
   'reveal',
   'remove',
   'trash',
-  'copy'
+  'copy',
+  'refreshLink'
 ]
 
 /** How many go on the toolbar as buttons. */

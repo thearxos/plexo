@@ -25,6 +25,7 @@ type LoadStatus = 'idle' | 'loading' | 'ready' | 'error'
 export type View = { name: 'list' } | { name: 'download'; id: string }
 
 interface AppStore {
+  v1ErrorReporting?: boolean
   interfaces: NetworkInterfaceInfo[]
   interfacesStatus: LoadStatus
   interfacesError: string | null
@@ -61,6 +62,8 @@ interface AppStore {
   slowModeSpeed: number
   /** Persisted — MB/s or Mbps, for every speed shown. */
   speedUnit: SpeedUnit
+  /** Persisted — active UI language code. */
+  language: string
 
   /** Lifted out of the Idle screen so it survives a swap to/from the No-connections screen. */
   draftUrl: string
@@ -75,6 +78,8 @@ interface AppStore {
   startedUrl: string
   /** Persisted — the last folder picked, falling back to downloadsDir. */
   destinationDir: string
+  categorizeDownloads: boolean
+  setCategorizeDownloads: (enabled: boolean) => void
 
   /** Asks the main process for the network list now; it also pushes every change. */
   loadInterfaces: () => Promise<void>
@@ -115,6 +120,8 @@ interface AppStore {
   setDraftUrl: (url: string) => void
   setDestinationDir: (dir: string) => void
   setDefaultDestinationDir: (dir?: string) => void
+  openAtLogin: boolean
+  startMinimized: boolean
 }
 
 // Settings saved by the main process, read once before the first paint (see InitialState).
@@ -137,6 +144,7 @@ function withoutPassword({ password, ...proxy }: ProxyConfig, had: boolean): Pro
 const letGo = new Set<string>()
 
 export const useAppStore = create<AppStore>((set, get) => ({
+  v1ErrorReporting: initial.v1ErrorReporting,
   interfaces: [],
   interfacesStatus: 'idle',
   interfacesError: null,
@@ -169,6 +177,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   slowMode: initial.slowMode,
   slowModeSpeed: initial.slowModeSpeed,
   speedUnit: initial.speedUnit,
+  language: initial.language,
 
   draftUrl: '',
   links: [],
@@ -179,6 +188,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
   // Main has already checked this folder exists. Never fall back to the raw pinned setting here:
   // it may point to a removed drive, while destinationDir has safely fallen back to Downloads.
   destinationDir: initial.destinationDir ?? initial.downloadsDir,
+  // Opt-in: a destination saved before this setting existed must not start landing in subfolders.
+  categorizeDownloads: initial.categorizeDownloads ?? false,
+  openAtLogin: initial.openAtLogin ?? false,
+  startMinimized: initial.startMinimized ?? false,
 
   loadInterfaces: async () => {
     // A re-scan keeps showing the last result rather than flashing back to 'loading'.
@@ -329,6 +342,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   setDraftUrl: (draftUrl) => set({ draftUrl }),
+  setCategorizeDownloads: (categorizeDownloads) => {
+    set({ categorizeDownloads })
+    persist({ categorizeDownloads })
+  },
   setDestinationDir: (destinationDir) => {
     set({ destinationDir })
     if (!get().defaultDestinationDir) {

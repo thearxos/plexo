@@ -46,6 +46,15 @@ export function expectNzb(state: DownloadState): NzbDownloadState {
   return state
 }
 
+/** Pages through the first-run welcome from wherever it is, keeping the reporting choice shown. */
+export async function finishWelcome(page: Page): Promise<void> {
+  const welcome = page.getByRole('dialog')
+  const next = welcome.getByRole('button', { name: 'Next' })
+  await welcome.waitFor()
+  while (await next.isVisible()) await next.click()
+  await welcome.getByRole('button', { name: 'Start downloading' }).click()
+}
+
 export const PROJECT_ROOT = resolve(__dirname, '..')
 
 /** Every raw Electron launch needs the same CI sandbox policy. */
@@ -115,7 +124,8 @@ export class PlexoApp {
 
   constructor(
     readonly dirs: { userData: string; dest: string },
-    private extraEnv: Record<string, string> = {}
+    private extraEnv: Record<string, string> = {},
+    private readonly appRoot = PROJECT_ROOT
   ) {}
 
   /** `args` follow the app on its command line, as a link the OS hands over would. */
@@ -125,7 +135,7 @@ export class PlexoApp {
     while (true) {
       try {
         this.electronApp = await electron.launch({
-          args: electronArgs(PROJECT_ROOT, args),
+          args: electronArgs(this.appRoot, args),
           env: {
             ...(process.env as Record<string, string>),
             PLEXO_USER_DATA: this.dirs.userData,
@@ -162,6 +172,13 @@ export class PlexoApp {
 
     this.page = await this.electronApp.firstWindow()
     await this.page.waitForLoadState('domcontentloaded')
+    if (
+      this.extraEnv.PLEXO_E2E_MANUAL_WELCOME !== '1' &&
+      (await this.page.evaluate(() => window.plexo.initialState.v1ErrorReporting === undefined))
+    ) {
+      await finishWelcome(this.page)
+      await this.page.getByRole('dialog').waitFor({ state: 'hidden' })
+    }
     const session: DownloadState[] = []
     const updates: DownloadUpdate[] = []
     this.sessions.push(session)
@@ -286,11 +303,11 @@ export class PlexoApp {
 
   /** For downloads started through the UI rather than start(): declares what the next one
    * should produce, so the automatic checks can verify it. Call before clicking Start. */
-  async expectNextDownload(expectedSha: string): Promise<void> {
+  async expectNextDownload(expectedSha: string, destinationDir = this.dirs.dest): Promise<void> {
     this.nextDownload = {
       expectedSha,
-      destBefore: await readdir(this.dirs.dest),
-      destinationDir: this.dirs.dest
+      destBefore: existsSync(destinationDir) ? await readdir(destinationDir) : [],
+      destinationDir
     }
   }
 
@@ -666,6 +683,8 @@ export async function makeDirs(): Promise<{
 }
 
 interface Fixtures {
+  /** An alternate build for tests that need extra fixture resources. */
+  appRoot: string
   /** Extra environment for the app, e.g. `test.use({ appEnv: { PLEXO_E2E_RETRY_BASE_MS: '2000' } })`. */
   appEnv: Record<string, string>
   dirs: { userData: string; dest: string }
@@ -676,6 +695,7 @@ interface Fixtures {
 }
 
 export const test = base.extend<Fixtures>({
+  appRoot: [PROJECT_ROOT, { option: true }],
   appEnv: [{}, { option: true }],
 
   // eslint-disable-next-line no-empty-pattern
@@ -700,8 +720,8 @@ export const test = base.extend<Fixtures>({
     await Promise.all(origins.map((origin) => origin.stop()))
   },
 
-  plexo: async ({ dirs, appEnv }, use, testInfo) => {
-    const app = new PlexoApp(dirs, { ...appEnv })
+  plexo: async ({ dirs, appEnv, appRoot }, use, testInfo) => {
+    const app = new PlexoApp(dirs, { ...appEnv }, appRoot)
     await app.launch()
     await use(app)
     if (testInfo.status !== testInfo.expectedStatus) {

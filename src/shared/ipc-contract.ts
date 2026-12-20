@@ -63,16 +63,24 @@ export interface IpcContract {
   resumeDownload: { args: [id: string]; result: void }
   /** Moves a queued download to the front of the queue, to start when a place is free. */
   startNext: { args: [id: string]; result: void }
-  /** A fresh link to the same file, for a download whose link stopped working; it resumes. */
-  relinkDownload: { args: [id: string, url: string]; result: void }
+  /** Moves a queued download one place earlier (-1) or later (1) in the queue. */
+  moveInQueue: { args: [id: string, by: -1 | 1]; result: void }
+  /** A fresh link to the same file, for a download whose link stopped working; it resumes.
+   * `force`: skip disk byte verification, adopt the new link's validators, and rewind boundary blocks. */
+  relinkDownload: { args: [id: string, url: string, options?: { force?: boolean }]; result: void }
   setDownloadNetwork: { args: [id: string, networkId: string, enabled: boolean]; result: void }
   cancelDownload: { args: [id: string]; result: void }
   /** Removes a download, cancelling one under way. A finished one's file stays, unless
    * `trashFile`: then it goes to the Trash. */
   removeDownload: { args: [id: string, options?: { trashFile?: boolean }]; result: void }
   updateState: { args: []; result: UpdateState }
-  /** The update menu, as a native menu at the pointer. */
-  showUpdateMenu: { args: []; result: void }
+  /** Downloads the update found while automatic updates are off. */
+  downloadUpdate: { args: []; result: void }
+  /** Installs a downloaded update by restarting Plexo. */
+  restartToUpdate: { args: []; result: void }
+  /** Answers with a dialog even when there's nothing new. */
+  checkForUpdates: { args: []; result: void }
+  setAutoUpdate: { args: [on: boolean]; result: void }
   /** Oldest first: every link not yet started or dismissed. */
   pendingLinks: { args: []; result: PendingLink[] }
   /** Resumes the failed download a link was matched to, from that link (see relinkDownload). */
