@@ -100,22 +100,22 @@ jobs:
       - name: Upstream source at the tag
         env:
           TAG: ${{ needs.watch.outputs.tag }}
-        run: git -c core.hooksPath=/dev/null clone -q --depth 1 --branch "$TAG" "https://github.com/$UPSTREAM.git" src
+        run: git -c core.hooksPath=/dev/null clone -q --depth 1 --branch "$TAG" "https://github.com/$UPSTREAM.git" upstream-src
       - name: Use the dependency snapshot Dependabot keeps, when it matches the tag
         run: |
-          if cmp -s src/package.json ARXOS/upstream/package.json; then
-            cp ARXOS/upstream/package-lock.json src/package-lock.json; echo "snapshot lockfile in use"
+          if cmp -s upstream-src/package.json ARXOS/upstream/package.json; then
+            cp ARXOS/upstream/package-lock.json upstream-src/package-lock.json; echo "snapshot lockfile in use"
           else
             echo "the tag's package.json differs from the snapshot: building with upstream's lockfile"
           fi
       - name: Install with every install script disabled
-        working-directory: src
+        working-directory: upstream-src
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: No new package runs an install script
         run: |
           python3 - <<'PY'
           import json, pathlib
-          lock = json.load(open("src/package-lock.json"))
+          lock = json.load(open("upstream-src/package-lock.json"))
           allow = set(pathlib.Path("ARXOS/install-scripts.allow").read_text().split())
           hooks = {k.split("node_modules/")[-1] for k, v in lock.get("packages", {}).items() if k and v.get("hasInstallScript")}
           new = sorted(hooks - allow)
@@ -123,7 +123,7 @@ jobs:
           raise SystemExit(1 if new else 0)
           PY
       - name: No high or critical advisory in what ships (except ones a person traced and listed)
-        working-directory: src
+        working-directory: upstream-src
         run: python3 ../ARXOS/audit-gate.py
 
   build:
@@ -139,11 +139,11 @@ jobs:
           TAG: ${{ needs.watch.outputs.tag }}
         run: |
           set -euo pipefail
-          git -c core.hooksPath=/dev/null clone -q --depth 1 --branch "$TAG" "https://github.com/$UPSTREAM.git" src
-          cmp -s src/package.json ARXOS/upstream/package.json && cp ARXOS/upstream/package-lock.json src/package-lock.json || true
-          for p in ARXOS/patches/*.patch; do git -C src apply --verbose "../$p"; done
+          git -c core.hooksPath=/dev/null clone -q --depth 1 --branch "$TAG" "https://github.com/$UPSTREAM.git" upstream-src
+          cmp -s upstream-src/package.json ARXOS/upstream/package.json && cp ARXOS/upstream/package-lock.json upstream-src/package-lock.json || true
+          for p in ARXOS/patches/*.patch; do git -C upstream-src apply --verbose "../$p"; done
       - name: Build
-        working-directory: src
+        working-directory: upstream-src
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund
@@ -155,7 +155,7 @@ jobs:
         run: |
           set -euo pipefail
           ver="${TAG#v}"; name="plexo-$ver-arxos-x86_64.tar.zst"
-          dir=$(ls -d src/dist/linux-unpacked)
+          dir=$(ls -d upstream-src/dist/linux-unpacked)
           sudo apt-get install -y -qq xvfb >/dev/null
           (cd "$dir" && timeout 25 xvfb-run -a ./plexo --no-sandbox --disable-gpu >/tmp/smoke.log 2>&1; echo "smoke exit $?" >> /tmp/smoke.log) || true
           tail -5 /tmp/smoke.log
