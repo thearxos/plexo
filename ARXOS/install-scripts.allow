@@ -1,6 +1,8 @@
 bufferutil
+@sentry/cli
 electron-winstaller
 esbuild
+es5-ext
 fsevents
 ip-set
 koffi
